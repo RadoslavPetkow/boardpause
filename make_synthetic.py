@@ -81,8 +81,22 @@ def lerp(a, b, u):
     return a + (b - a) * u
 
 
-def build(scenario: str, out: Path, seed: int = 0) -> dict:
+def make_room(seed: int = 1) -> np.ndarray:
+    """A cluttered 'classroom' around the board (tests a full-frame ROI)."""
     rng = np.random.default_rng(seed)
+    room = np.full((H, W, 3), (150, 140, 120), np.uint8)
+    for _ in range(40):
+        x, y = int(rng.integers(0, W)), int(rng.integers(0, H))
+        col = tuple(int(v) for v in rng.integers(30, 220, 3))
+        cv2.rectangle(room, (x, y), (x + int(rng.integers(20, 200)), y + int(rng.integers(20, 200))),
+                      col, int(rng.choice([-1, 2, 4])))
+    cv2.rectangle(room, (150, 90), (1130, 630), (90, 90, 90), 10)  # board frame
+    return room
+
+
+def build(scenario: str, out: Path, seed: int = 0, room: bool = False) -> dict:
+    rng = np.random.default_rng(seed)
+    room_img = make_room() if room else None
     bg = board_bg()
     OFF = W + 250  # x where the person is fully out of frame
     SIDE = 1130 if scenario == "hard" else OFF  # where the person waits after writing / erasing
@@ -149,6 +163,10 @@ def build(scenario: str, out: Path, seed: int = 0) -> dict:
                 draw_person(img, px, tt, hand)
             else:
                 visible_person = False
+            if room_img is not None:
+                framed = room_img.copy()
+                framed[95:625, 155:1125] = cv2.resize(img, (970, 530), interpolation=cv2.INTER_AREA)
+                img = framed
             writer.write(img)
             frames_meta.append(0 if visible_person else 1)
         t += n / FPS
@@ -162,7 +180,7 @@ def build(scenario: str, out: Path, seed: int = 0) -> dict:
     writer.release()
     gt = {
         "video": out.name,
-        "scenario": scenario,
+        "scenario": scenario + ("+room" if room else ""),
         "fps": FPS,
         "duration_s": round(t, 2),
         "roi": None,  # full frame
@@ -177,9 +195,10 @@ def build(scenario: str, out: Path, seed: int = 0) -> dict:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", choices=["easy", "hard"], default="easy")
+    ap.add_argument("--room", action="store_true", help="board inside a cluttered room (full-frame ROI)")
     ap.add_argument("--out", type=Path, default=None)
     a = ap.parse_args()
-    out = a.out or Path(f"test_videos/synthetic_{a.scenario}.mp4")
+    out = a.out or Path(f"test_videos/synthetic_{a.scenario}{'_room' if a.room else ''}.mp4")
     out.parent.mkdir(parents=True, exist_ok=True)
-    gt = build(a.scenario, out)
+    gt = build(a.scenario, out, room=a.room)
     print(f"wrote {out} ({gt['duration_s']} s, {gt['num_versions']} versions) + {out.with_suffix('.json')}")

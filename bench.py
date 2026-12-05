@@ -72,6 +72,15 @@ class Judge:
     def __init__(self, sharp_min: float):
         self.det = PersonDetector("yolo")
         self.sharp_min = sharp_min
+        self.ref = None  # solid-dark regions of the video's first frame (room furniture, not people)
+
+    def set_reference(self, video: Path, roi) -> None:
+        ok, f = cv2.VideoCapture(str(video)).read()
+        x, y, w, h = roi or (0, 0, f.shape[1], f.shape[0])
+        f = f[y:y + h, x:x + w]
+        g = cv2.cvtColor(cv2.resize(f, (PROC_W, round(h * PROC_W / w)), interpolation=cv2.INTER_AREA),
+                         cv2.COLOR_BGR2GRAY)
+        self.ref = cv2.dilate(solid_dark(g), np.ones((15, 15), np.uint8))
 
     def __call__(self, img: np.ndarray) -> tuple[bool, bool]:
         h, w = img.shape[:2]
@@ -80,7 +89,10 @@ class Judge:
         occ = np.zeros(g.shape, np.uint8)
         for x1, y1, x2, y2 in self.det(small):
             cv2.rectangle(occ, (x1, y1), (x2, y2), 255, -1)
-        occluded = (occ > 0).mean() > 0.05 or (solid_dark(g) > 0).mean() > 0.02
+        dark = solid_dark(g)
+        if self.ref is not None and self.ref.shape == dark.shape:
+            dark = cv2.bitwise_and(dark, cv2.bitwise_not(self.ref))
+        occluded = (occ > 0).mean() > 0.05 or (dark > 0).mean() > 0.02
         ink = ink_map(g)
         blurry = (ink > 0).mean() > Params.ink_empty and sharpness(g, ink) < self.sharp_min
         return bool(occluded), bool(blurry)
@@ -137,6 +149,9 @@ def main():
     if not videos:
         raise SystemExit("No test_videos/*.mp4 with a matching .json ground truth")
     vlm = VLMCache(a.model)
+    from vlm import warm
+
+    warm(a.model)  # so the first call's timing doesn't include loading the model
     det = PersonDetector("yolo")
     judge = Judge(a.sharp_min)
     rows, cap_rows = [], []
@@ -145,6 +160,7 @@ def main():
         gt_texts = [v["text"] for v in gt.get("versions", [])]
         roi = tuple(gt["roi"]) if gt.get("roi") else None
         interval_cache = None
+        judge.set_reference(video, roi)
         for cfg in a.configs:
             out = Path("runs") / cfg.replace("+", "_") / video.stem
             shutil.rmtree(out, ignore_errors=True)

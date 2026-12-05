@@ -40,7 +40,8 @@ class Params:
     ssim_dup: float = 0.90  # skip commit: already saved
     det_every: int = 2  # run the person detector every N frames
     cell: int = 32  # composite tile size (px at PROC_W)
-    observe_every_s: float = 0.25  # composite: how often to evaluate the board
+    observe_every_s: float = 0.25  # composite: how often to update + evaluate the board
+    baseline: bool = True  # ignore static "ink" (board frame, room clutter) seen since the start
 
 
 # ----------------------------------------------------------------------------- vision helpers
@@ -180,6 +181,7 @@ class Catcher:
         self.last_dirty_t = -1e9
         self.boxes: list = []
         self.cand: Obs | None = None
+        self.static: np.ndarray | None = None  # background "ink" present since the start
         self.last_saved: Obs | None = None
         self.n_saved = 0
         self.saved_files: list[str] = []
@@ -194,7 +196,6 @@ class Catcher:
         self.cell_seen = np.zeros((gh, gw), bool)
         self.comp_small = None
         self.comp_full = None
-        self.comp_changed = False
         self.last_observe_t = -1e9
         # VLM
         self.notes = notes
@@ -241,9 +242,12 @@ class Catcher:
         dark_frac = float((dark > 0).mean())
 
         bright = float(gray.mean())
-        ink = ink_map(gray)
+        raw_ink = ink_map(gray)
+        sharp = sharpness(gray, raw_ink)
+        if self.static is None and p.baseline:
+            self.static = cv2.dilate(raw_ink, np.ones((5, 5), np.uint8))
+        ink = self._content(raw_ink)
         ink_score = float((ink > 0).mean())
-        sharp = sharpness(gray, ink)
 
         occluded = person_overlap > p.person_overlap or dark_frac > p.person_overlap
         if occluded or motion_frac > p.motion_frac:
@@ -265,7 +269,7 @@ class Catcher:
         if p.mode == "frame":
             if state == "CLEAN":
                 full = self._full_roi(frame)
-                action = self._observe(Obs(t, idx, gray, ink, ink_score, sharp, full))
+                action = self._observe(Obs(t, idx, gray, raw_ink, 0.0, sharp, full))
         else:
             mask_occ = cv2.dilate(cv2.bitwise_or(cv2.bitwise_or(occ, motion), dark),
                                   np.ones((25, 25), np.uint8))
@@ -296,34 +300,41 @@ class Catcher:
             dirty[:] = True
         self.cell_dirty_t[dirty] = t
         upd = (t - self.cell_dirty_t) >= p.stable_s
-        if not upd.any():
+        # Copy stable tiles only every observe_every_s: a tile that is stable now has been
+        # stable for >= stable_s, so skipping frames in between loses nothing.
+        if not upd.any() or t - self.last_observe_t < p.observe_every_s:
             return ""
+        self.last_observe_t = t
         full = self._full_roi(frame)
         if self.comp_small is None:
             self.comp_small, self.comp_full = gray.copy(), full.copy()
         m_small = cv2.resize(upd.astype(np.uint8), (gw * p.cell, gh * p.cell),
-                             interpolation=cv2.INTER_NEAREST)[:rh, :rw] > 0
+                             interpolation=cv2.INTER_NEAREST)[:rh, :rw]
         fh, fw = full.shape[:2]
-        m_full = cv2.resize(m_small.astype(np.uint8), (fw, fh), interpolation=cv2.INTER_NEAREST) > 0
-        changed = np.abs(self.comp_small[m_small].astype(np.int16) - gray[m_small]).max(initial=0) > 0
-        self.comp_small[m_small] = gray[m_small]
-        self.comp_full[m_full] = full[m_full]
+        m_full = cv2.resize(m_small, (fw, fh), interpolation=cv2.INTER_NEAREST)
+        np.copyto(self.comp_small, gray, where=m_small > 0)
+        np.copyto(self.comp_full, full, where=(m_full > 0)[..., None])
         self.cell_seen |= upd
-        self.comp_changed |= bool(changed)
-        if not self.cell_seen.all() or not self.comp_changed:
+        if not self.cell_seen.all():
             return ""
-        if t - self.last_observe_t < p.observe_every_s:
-            return ""
-        self.last_observe_t = t
-        self.comp_changed = False
         g = self.comp_small.copy()
-        ink = ink_map(g)
-        return self._observe(Obs(t, idx, g, ink, float((ink > 0).mean()), sharpness(g, ink),
-                                 self.comp_full.copy()))
+        raw = ink_map(g)
+        return self._observe(Obs(t, idx, g, raw, 0.0, sharpness(g, raw), self.comp_full.copy()))
+
+    def _content(self, raw_ink: np.ndarray) -> np.ndarray:
+        """Ink minus the static background (board frame, posters, room edges)."""
+        if self.static is None:
+            return raw_ink
+        return cv2.bitwise_and(raw_ink, cv2.bitwise_not(self.static))
 
     # ------------------------------------------------------------------ commit logic
     def _observe(self, new: Obs) -> str:
         p = self.p
+        # new.ink arrives raw. Background = ink present at start AND in every clean view (only shrinks).
+        if self.static is not None:
+            self.static = cv2.bitwise_and(self.static, cv2.dilate(new.ink, np.ones((5, 5), np.uint8)))
+        new.ink = self._content(new.ink)
+        new.ink_score = float((new.ink > 0).mean())
         c = self.cand
         if c is None or c.ink_score <= p.ink_empty:
             if new.ink_score > p.ink_empty:
