@@ -1,0 +1,513 @@
+"""BoardCatcher: watch a whiteboard, save ONE clean image of each board version before it's erased.
+
+  python catcher.py                      # webcam 0, select the board with the mouse (ENTER = full frame)
+  python catcher.py --video test_videos/synthetic_easy.mp4
+  python catcher.py --notes              # + one VLM transcription per capture -> notes/lesson.md
+  python catcher.py --mode composite     # build the board from unoccluded tiles (person never leaves)
+
+Keys: q/ESC quit (commits the current candidate), s force-save the candidate.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import queue
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+PROC_W = 640  # processing width
+SSIM_W = 320  # width at which SSIM is computed (robust to 1-px camera jitter)
+
+
+@dataclass
+class Params:
+    mode: str = "frame"  # "frame" (spec) or "composite"
+    person_overlap: float = 0.05  # person box covering > 5% of ROI = occluded
+    stable_s: float = 0.7  # no motion / occlusion for this long
+    motion_diff: int = 25  # gray-level change that counts as motion
+    motion_frac: float = 0.002  # fraction of ROI pixels moving = MOVING
+    sharp_min: float = 80.0  # Laplacian variance around ink strokes
+    dark_min: float = 50.0  # mean ROI brightness
+    ink_empty: float = 0.004  # ink fraction below which the board is "empty"
+    ink_drop: float = 0.30  # (a) erasing started
+    ssim_replace: float = 0.60  # (b) content replaced
+    ssim_dup: float = 0.90  # skip commit: already saved
+    det_every: int = 2  # run the person detector every N frames
+    cell: int = 32  # composite tile size (px at PROC_W)
+    observe_every_s: float = 0.25  # composite: how often to evaluate the board
+
+
+# ----------------------------------------------------------------------------- vision helpers
+
+
+def ink_map(gray: np.ndarray) -> np.ndarray:
+    """Binary map of marker strokes (dark on bright) via adaptive threshold."""
+    return cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15
+    )
+
+
+def solid_dark(gray: np.ndarray) -> np.ndarray:
+    """Large solid dark regions (bodies, sleeves) that are NOT thin marker strokes."""
+    thr = 0.45 * float(np.median(gray))
+    m = (gray < thr).astype(np.uint8) * 255
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    return cv2.morphologyEx(m, cv2.MORPH_OPEN, k)
+
+
+def sharpness(gray: np.ndarray, ink: np.ndarray) -> float:
+    """Laplacian variance measured around the strokes (a blank board is not 'blurry')."""
+    lap = cv2.Laplacian(gray, cv2.CV_32F)
+    near = cv2.dilate(ink, np.ones((5, 5), np.uint8)) > 0
+    if near.sum() < 200:
+        return float(lap.var())
+    return float(lap[near].var())
+
+
+def _ssim_prep(gray: np.ndarray) -> np.ndarray:
+    h, w = gray.shape
+    g = cv2.resize(gray, (SSIM_W, max(1, round(h * SSIM_W / w))), interpolation=cv2.INTER_AREA)
+    return cv2.GaussianBlur(g.astype(np.float32), (3, 3), 0.8)
+
+
+def ssim_map(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    C1, C2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    blur = lambda x: cv2.GaussianBlur(x, (7, 7), 1.5)  # noqa: E731
+    mu_a, mu_b = blur(a), blur(b)
+    saa = blur(a * a) - mu_a**2
+    sbb = blur(b * b) - mu_b**2
+    sab = blur(a * b) - mu_a * mu_b
+    return ((2 * mu_a * mu_b + C1) * (2 * sab + C2)) / ((mu_a**2 + mu_b**2 + C1) * (saa + sbb + C2))
+
+
+def preserved(a: "Obs", b: "Obs") -> float:
+    """SSIM between a and b, averaged over a's ink: ~1 if a's content is still there in b.
+    Plain SSIM is dominated by the empty white board, so we only look where a has writing."""
+    if a.ssim_img.shape != b.ssim_img.shape:
+        return 0.0
+    m = cv2.resize(a.ink, (a.ssim_img.shape[1], a.ssim_img.shape[0]), interpolation=cv2.INTER_AREA)
+    m = cv2.dilate((m > 40).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    if m.sum() < 30:
+        return 1.0
+    return float(ssim_map(a.ssim_img, b.ssim_img)[m].mean())
+
+
+# ----------------------------------------------------------------------------- person detector
+
+
+class PersonDetector:
+    """'yolo' (ultralytics yolov8n), 'focoos' (fai-detr-m-coco, separate venv) or 'none'."""
+
+    def __init__(self, backend: str = "yolo", imgsz: int = 416):
+        self.backend = backend
+        self.imgsz = imgsz
+        self.model = None
+        if backend == "yolo":
+            from ultralytics import YOLO
+
+            self.model = YOLO("yolov8n.pt")
+        elif backend == "focoos":
+            from focoos import ModelManager
+
+            self.model = ModelManager.get("fai-detr-m-coco")
+
+    def __call__(self, bgr: np.ndarray) -> list[tuple[int, int, int, int]]:
+        if self.model is None:
+            return []
+        if self.backend == "yolo":
+            r = self.model(bgr, verbose=False, classes=[0], conf=0.35, imgsz=self.imgsz)[0]
+            return [tuple(map(int, b)) for b in r.boxes.xyxy.cpu().numpy()]
+        res = self.model.infer(bgr, threshold=0.4)
+        out = []
+        for d in res.detections:
+            if getattr(d, "cls_id", None) == 0 or getattr(d, "label", "") == "person":
+                out.append(tuple(map(int, d.bbox)))
+        return out
+
+
+# ----------------------------------------------------------------------------- core
+
+
+@dataclass
+class Obs:
+    """One clean view of the board."""
+
+    t: float
+    frame_idx: int
+    gray: np.ndarray  # ROI at PROC_W scale
+    ink: np.ndarray
+    ink_score: float
+    sharp: float
+    full: np.ndarray  # full-res ROI (BGR)
+    ssim_img: np.ndarray = field(default=None)
+
+    def __post_init__(self):
+        if self.ssim_img is None:
+            self.ssim_img = _ssim_prep(self.gray)
+
+
+class Catcher:
+    def __init__(self, roi_full, frame_shape, out_dir: Path, params: Params | None = None,
+                 detector: PersonDetector | None = None, notes: bool = False,
+                 vlm_model: str = "qwen3-vl:4b-instruct", sync_vlm: bool = False):
+        self.p = params or Params()
+        self.det = detector or PersonDetector("none")
+        H, W = frame_shape[:2]
+        self.scale = PROC_W / W
+        self.small_size = (PROC_W, round(H * self.scale))
+        x, y, w, h = roi_full or (0, 0, W, H)
+        self.roi_full = (x, y, w, h)
+        s = self.scale
+        self.roi_s = (round(x * s), round(y * s), max(8, round(w * s)), max(8, round(h * s)))
+        self.out = Path(out_dir)
+        for d in ("captures", "logs", "notes"):
+            (self.out / d).mkdir(parents=True, exist_ok=True)
+        self.frames_f = open(self.out / "logs/frames.csv", "w", newline="")
+        self.frames_w = csv.writer(self.frames_f)
+        self.frames_w.writerow(["t", "frame", "state", "person_overlap", "motion", "sharp",
+                                "bright", "ink", "det_ms", "proc_ms", "action"])
+        self.caps_f = open(self.out / "logs/captures.csv", "w", newline="")
+        self.caps_w = csv.writer(self.caps_f)
+        self.caps_w.writerow(["time", "frame", "file", "reason", "ink", "sharpness", "ssim_prev",
+                              "saved", "src_t"])
+        self.prev_blur = None
+        self.last_dirty_t = -1e9
+        self.boxes: list = []
+        self.cand: Obs | None = None
+        self.last_saved: Obs | None = None
+        self.n_saved = 0
+        self.saved_files: list[str] = []
+        self.det_ms: list[float] = []
+        self.proc_s = 0.0
+        self.state = "START"
+        self.metrics: dict = {}
+        # composite mode
+        rx, ry, rw, rh = self.roi_s
+        gh, gw = -(-rh // self.p.cell), -(-rw // self.p.cell)
+        self.cell_dirty_t = np.full((gh, gw), -1e9)
+        self.cell_seen = np.zeros((gh, gw), bool)
+        self.comp_small = None
+        self.comp_full = None
+        self.comp_changed = False
+        self.last_observe_t = -1e9
+        # VLM
+        self.notes = notes
+        self.vlm_model = vlm_model
+        self.sync_vlm = sync_vlm
+        self.vlm_calls = 0
+        self.vlm_s = 0.0
+        self.transcripts: dict[str, str] = {}
+        self._q: queue.Queue | None = None
+        if notes and not sync_vlm:
+            self._q = queue.Queue()
+            self._worker = threading.Thread(target=self._vlm_loop, daemon=True)
+            self._worker.start()
+
+    # ------------------------------------------------------------------ per frame
+    def process(self, frame: np.ndarray, t: float, idx: int) -> dict:
+        t0 = time.perf_counter()
+        p = self.p
+        small = cv2.resize(frame, self.small_size, interpolation=cv2.INTER_AREA)
+        rx, ry, rw, rh = self.roi_s
+        gray = cv2.cvtColor(small[ry:ry + rh, rx:rx + rw], cv2.COLOR_BGR2GRAY)
+
+        # 1. person detector (on the whole frame: people often stand partly outside the ROI)
+        det_ms = None
+        if idx % p.det_every == 0:
+            td = time.perf_counter()
+            self.boxes = self.det(small)
+            det_ms = (time.perf_counter() - td) * 1000
+            self.det_ms.append(det_ms)
+        occ = np.zeros((rh, rw), np.uint8)
+        for x1, y1, x2, y2 in self.boxes:
+            cv2.rectangle(occ, (x1 - rx, y1 - ry), (x2 - rx, y2 - ry), 255, -1)
+        person_overlap = float((occ > 0).mean())
+
+        # 2. motion mask (frame difference) catches hands / arms / anything moving
+        blur = cv2.GaussianBlur(gray, (5, 5), 0)
+        if self.prev_blur is None:
+            motion = np.zeros_like(gray)
+        else:
+            motion = (cv2.absdiff(blur, self.prev_blur) > p.motion_diff).astype(np.uint8) * 255
+        self.prev_blur = blur
+        motion_frac = float((motion > 0).mean())
+        dark = solid_dark(gray)
+        dark_frac = float((dark > 0).mean())
+
+        bright = float(gray.mean())
+        ink = ink_map(gray)
+        ink_score = float((ink > 0).mean())
+        sharp = sharpness(gray, ink)
+
+        occluded = person_overlap > p.person_overlap or dark_frac > p.person_overlap
+        if occluded or motion_frac > p.motion_frac:
+            self.last_dirty_t = t
+        stable = (t - self.last_dirty_t) >= p.stable_s
+        if bright < p.dark_min:
+            state = "DARK"
+        elif occluded:
+            state = "OCCLUDED"
+        elif not stable:
+            state = "MOVING"
+        elif ink_score > p.ink_empty and sharp < p.sharp_min:
+            state = "BLURRY"
+        else:
+            state = "CLEAN"
+        self.state = state
+
+        action = ""
+        if p.mode == "frame":
+            if state == "CLEAN":
+                full = self._full_roi(frame)
+                action = self._observe(Obs(t, idx, gray, ink, ink_score, sharp, full))
+        else:
+            mask_occ = cv2.dilate(cv2.bitwise_or(cv2.bitwise_or(occ, motion), dark),
+                                  np.ones((25, 25), np.uint8))
+            action = self._composite(frame, gray, mask_occ, t, idx, bright)
+
+        proc_ms = (time.perf_counter() - t0) * 1000
+        self.proc_s += proc_ms / 1000
+        self.frames_w.writerow([f"{t:.3f}", idx, state, f"{person_overlap:.3f}", f"{motion_frac:.4f}",
+                                f"{sharp:.0f}", f"{bright:.0f}", f"{ink_score:.4f}",
+                                "" if det_ms is None else f"{det_ms:.1f}", f"{proc_ms:.1f}", action])
+        self.metrics = dict(state=state, ink=ink_score, sharp=sharp, overlap=person_overlap,
+                            motion=motion_frac, det_ms=det_ms, small=small, motion_mask=motion)
+        return self.metrics
+
+    def _full_roi(self, frame):
+        x, y, w, h = self.roi_full
+        return frame[y:y + h, x:x + w].copy()
+
+    def _composite(self, frame, gray, mask_occ, t, idx, bright) -> str:
+        """Per-tile background model: copy tiles that have been unoccluded for stable_s."""
+        p = self.p
+        rh, rw = gray.shape
+        gh, gw = self.cell_dirty_t.shape
+        pad = np.zeros((gh * p.cell, gw * p.cell), np.uint8)
+        pad[:rh, :rw] = mask_occ
+        dirty = pad.reshape(gh, p.cell, gw, p.cell).max(axis=(1, 3)) > 0
+        if bright < p.dark_min:
+            dirty[:] = True
+        self.cell_dirty_t[dirty] = t
+        upd = (t - self.cell_dirty_t) >= p.stable_s
+        if not upd.any():
+            return ""
+        full = self._full_roi(frame)
+        if self.comp_small is None:
+            self.comp_small, self.comp_full = gray.copy(), full.copy()
+        m_small = cv2.resize(upd.astype(np.uint8), (gw * p.cell, gh * p.cell),
+                             interpolation=cv2.INTER_NEAREST)[:rh, :rw] > 0
+        fh, fw = full.shape[:2]
+        m_full = cv2.resize(m_small.astype(np.uint8), (fw, fh), interpolation=cv2.INTER_NEAREST) > 0
+        changed = np.abs(self.comp_small[m_small].astype(np.int16) - gray[m_small]).max(initial=0) > 0
+        self.comp_small[m_small] = gray[m_small]
+        self.comp_full[m_full] = full[m_full]
+        self.cell_seen |= upd
+        self.comp_changed |= bool(changed)
+        if not self.cell_seen.all() or not self.comp_changed:
+            return ""
+        if t - self.last_observe_t < p.observe_every_s:
+            return ""
+        self.last_observe_t = t
+        self.comp_changed = False
+        g = self.comp_small.copy()
+        ink = ink_map(g)
+        return self._observe(Obs(t, idx, g, ink, float((ink > 0).mean()), sharpness(g, ink),
+                                 self.comp_full.copy()))
+
+    # ------------------------------------------------------------------ commit logic
+    def _observe(self, new: Obs) -> str:
+        p = self.p
+        c = self.cand
+        if c is None or c.ink_score <= p.ink_empty:
+            if new.ink_score > p.ink_empty:
+                self.cand = new
+                return "candidate"
+            return ""
+        drop = (c.ink_score - new.ink_score) / max(c.ink_score, 1e-9)
+        if drop > p.ink_drop:
+            r = self.commit("erase")
+            self.cand = new if new.ink_score > p.ink_empty else None
+            return r
+        s = preserved(c, new)
+        if s < p.ssim_replace:
+            r = self.commit(f"replaced(ssim={s:.2f})")
+            self.cand = new
+            return r
+        if drop > 0.05:
+            return "keep"  # partially erased: keep the richer candidate
+        self.cand = new
+        return "candidate"
+
+    def commit(self, reason: str) -> str:
+        """Save the candidate unless it is empty or already saved."""
+        c = self.cand
+        if c is None:
+            return ""
+        ssim_prev = preserved(c, self.last_saved) if self.last_saved is not None else float("nan")
+        saved, fname = 0, ""
+        if c.ink_score <= self.p.ink_empty:
+            reason += "|skip:empty"
+        elif ssim_prev == ssim_prev and ssim_prev > self.p.ssim_dup:
+            reason += "|skip:duplicate"
+        else:
+            self.n_saved += 1
+            fname = f"captures/version_{self.n_saved}.png"
+            cv2.imwrite(str(self.out / fname), c.full)
+            self.saved_files.append(fname)
+            self.last_saved = c
+            saved = 1
+            if self.notes:
+                if self._q is not None:
+                    self._q.put((fname, c.t))
+                else:
+                    self._transcribe(fname, c.t)
+        self.caps_w.writerow([f"{time.time():.2f}", c.frame_idx, fname, reason, f"{c.ink_score:.4f}",
+                              f"{c.sharp:.0f}", f"{ssim_prev:.3f}", saved, f"{c.t:.2f}"])
+        self.caps_f.flush()
+        self.cand = None if saved else self.cand
+        return ("COMMIT " if saved else "") + reason
+
+    # ------------------------------------------------------------------ VLM notes
+    def _transcribe(self, fname: str, src_t: float) -> None:
+        from vlm import transcribe
+
+        text, secs = transcribe((self.out / fname).read_bytes(), self.vlm_model)
+        self.vlm_calls += 1
+        self.vlm_s += secs
+        self.transcripts[fname] = text
+        with open(self.out / "notes/lesson.md", "a") as f:
+            n = Path(fname).stem.split("_")[-1]
+            f.write(f"## Board {n} (t={src_t:.0f}s)\n\n![board {n}](../{fname})\n\n{text}\n\n---\n\n")
+
+    def _vlm_loop(self):
+        while True:
+            item = self._q.get()
+            if item is None:
+                break
+            try:
+                self._transcribe(*item)
+            except Exception as e:  # never kill the capture loop
+                print("VLM error:", e)
+            self._q.task_done()
+
+    def close(self) -> None:
+        self.commit("quit")
+        if self._q is not None:
+            self._q.put(None)
+            self._worker.join()
+        self.frames_f.close()
+        self.caps_f.close()
+
+
+# ----------------------------------------------------------------------------- UI
+
+COLORS = {"CLEAN": (0, 180, 0), "OCCLUDED": (0, 0, 230), "MOVING": (0, 140, 255),
+          "BLURRY": (200, 0, 200), "DARK": (90, 90, 90), "START": (90, 90, 90)}
+
+
+def draw_overlay(c: Catcher, m: dict) -> np.ndarray:
+    img = m["small"].copy()
+    rx, ry, rw, rh = c.roi_s
+    tint = np.zeros_like(img[ry:ry + rh, rx:rx + rw])
+    tint[m["motion_mask"] > 0] = (0, 140, 255)
+    img[ry:ry + rh, rx:rx + rw] = cv2.addWeighted(img[ry:ry + rh, rx:rx + rw], 1, tint, 0.6, 0)
+    col = COLORS.get(m["state"], (255, 255, 255))
+    cv2.rectangle(img, (rx, ry), (rx + rw - 1, ry + rh - 1), col, 2)
+    for x1, y1, x2, y2 in c.boxes:
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 255), 1)
+    med = np.median(c.det_ms) if c.det_ms else 0
+    lines = [f"{m['state']}  [{c.p.mode}]",
+             f"ink {m['ink'] * 100:.2f}%  sharp {m['sharp']:.0f}",
+             f"captures saved: {c.n_saved}   cand: {'yes' if c.cand is not None else '-'}",
+             f"detector {c.det.backend}: {med:.0f} ms/frame",
+             f"VLM calls {c.vlm_calls}" if c.notes else ""]
+    cv2.rectangle(img, (0, 0), (330, 22 * len(lines) + 8), (0, 0, 0), -1)
+    for i, s in enumerate(lines):
+        cv2.putText(img, s, (8, 22 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                    col if i == 0 else (255, 255, 255), 1, cv2.LINE_AA)
+    if c.last_saved is not None:  # thumbnail of the last capture
+        th = cv2.resize(c.last_saved.full, (160, max(1, round(160 * c.last_saved.full.shape[0]
+                                                               / c.last_saved.full.shape[1]))))
+        h = min(th.shape[0], img.shape[0] - 10)
+        img[img.shape[0] - h - 5:img.shape[0] - 5, img.shape[1] - 165:img.shape[1] - 5] = th[:h]
+    return img
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--video", help="video file instead of the webcam")
+    ap.add_argument("--cam", type=int, default=0)
+    ap.add_argument("--roi", help="x,y,w,h in full-res pixels (skips mouse selection)")
+    ap.add_argument("--full-roi", action="store_true", help="use the whole frame, no selection")
+    ap.add_argument("--mode", choices=["frame", "composite"], default="frame")
+    ap.add_argument("--detector", choices=["yolo", "focoos", "none"], default="yolo")
+    ap.add_argument("--notes", action="store_true", help="VLM transcription of each capture")
+    ap.add_argument("--model", default="qwen3-vl:4b-instruct")
+    ap.add_argument("--out", default=".", help="folder for captures/ logs/ notes/")
+    ap.add_argument("--headless", action="store_true")
+    ap.add_argument("--sharp-min", type=float, default=Params.sharp_min, help="blur threshold")
+    ap.add_argument("--imgsz", type=int, default=416, help="YOLO input size")
+    a = ap.parse_args()
+
+    cap = cv2.VideoCapture(a.video if a.video else a.cam)
+    if not a.video:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+    ok, frame = cap.read()
+    if not ok:
+        raise SystemExit("Could not read from the camera/video (camera permission for the terminal?)")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    H, W = frame.shape[:2]
+    roi = None
+    if a.roi:
+        roi = tuple(int(v) for v in a.roi.split(","))
+    elif not (a.full_roi or a.headless):
+        s = PROC_W / W
+        small = cv2.resize(frame, (PROC_W, round(H * s)))
+        r = cv2.selectROI("Select the board, ENTER (empty = full frame)", small, False)
+        cv2.destroyAllWindows()
+        if r[2] > 10 and r[3] > 10:
+            roi = tuple(round(v / s) for v in r)
+    print("ROI:", roi or "full frame")
+
+    if a.notes:
+        from vlm import warm
+        warm(a.model)
+    c = Catcher(roi, frame.shape, Path(a.out), Params(mode=a.mode, sharp_min=a.sharp_min),
+                PersonDetector(a.detector, a.imgsz),
+                notes=a.notes, vlm_model=a.model)
+    idx, t0 = 0, time.monotonic()
+    try:
+        while ok:
+            t = idx / fps if a.video else time.monotonic() - t0
+            m = c.process(frame, t, idx)
+            if not a.headless:
+                cv2.imshow("BoardCatcher", draw_overlay(c, m))
+                k = cv2.waitKey(1) & 0xFF
+                if k in (ord("q"), 27):
+                    break
+                if k == ord("s"):
+                    print(c.commit("manual"))
+            ok, frame = cap.read()
+            idx += 1
+    except KeyboardInterrupt:
+        pass
+    c.close()
+    cap.release()
+    cv2.destroyAllWindows()
+    print(f"frames {idx}  captures {c.n_saved}: {c.saved_files}")
+    if c.det_ms:
+        print(f"detector median {np.median(c.det_ms):.1f} ms, p90 {np.percentile(c.det_ms, 90):.1f} ms")
+    if a.notes:
+        print(f"VLM calls {c.vlm_calls} ({c.vlm_s:.1f} s) -> {Path(a.out) / 'notes/lesson.md'}")
+
+
+if __name__ == "__main__":
+    main()
