@@ -15,6 +15,7 @@ import csv
 import queue
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,16 +43,54 @@ class Params:
     cell: int = 32  # composite tile size (px at PROC_W)
     observe_every_s: float = 0.25  # composite: how often to update + evaluate the board
     baseline: bool = True  # ignore static "ink" (board frame, room clutter) seen since the start
+    board: str = "auto"  # "dark" (chalk on blackboard), "light" (marker on whiteboard), "auto"
+    seated_frac: float = 0.15  # ignore person boxes whose top edge is in the lowest 15% of the ROI
+    debounce_s: float = 8.0  # minimum time between saved captures
+    ssim_dup_mask: float = 0.85  # skip commit: SSIM of ink masks vs last saved capture
+    buffer_s: float = 10.0  # rolling buffer of real frames to pick the saved image from
+    buffer_hz: float = 4.0
 
 
 # ----------------------------------------------------------------------------- vision helpers
 
 
-def ink_map(gray: np.ndarray) -> np.ndarray:
-    """Binary map of marker strokes (dark on bright) via adaptive threshold."""
+def is_dark_board(gray: np.ndarray) -> bool:
+    return float(np.median(gray)) < 110
+
+
+def ink_map(gray: np.ndarray, dark: bool = False) -> np.ndarray:
+    """Binary map of strokes: dark marker on a light board, or bright chalk on a dark board."""
+    if dark:  # top-hat keeps thin bright strokes and drops smooth board / smudge gradients
+        th = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+        return cv2.adaptiveThreshold(th, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 25, -10)
     return cv2.adaptiveThreshold(
         gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15
     )
+
+
+def clean_image(bgr: np.ndarray, dark: bool) -> np.ndarray:
+    """Readable version of a capture: CLAHE + binarized strokes as black text on white."""
+    g = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
+    k = max(9, (bgr.shape[1] // 75) | 1)  # top-hat size ~ a bit thicker than a stroke
+    op = cv2.MORPH_TOPHAT if dark else cv2.MORPH_BLACKHAT
+    th = cv2.morphologyEx(g, op, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    b = cv2.adaptiveThreshold(th, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 51, -12)
+    b = cv2.morphologyEx(b, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    return 255 - b
+
+
+def mask_ssim(a: np.ndarray, b: np.ndarray) -> float:
+    """SSIM of two ink masks, averaged over where either has ink (empty board would dominate)."""
+    if a.shape != b.shape:
+        return 0.0
+    h, w = a.shape
+    size = (SSIM_W, max(1, round(h * SSIM_W / w)))
+    fa = cv2.GaussianBlur(cv2.resize(a, size, interpolation=cv2.INTER_AREA).astype(np.float32), (3, 3), 0.8)
+    fb = cv2.GaussianBlur(cv2.resize(b, size, interpolation=cv2.INTER_AREA).astype(np.float32), (3, 3), 0.8)
+    m = cv2.dilate(((fa > 40) | (fb > 40)).astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    if m.sum() < 30:
+        return 1.0
+    return float(ssim_map(fa, fb)[m].mean())
 
 
 def solid_dark(gray: np.ndarray) -> np.ndarray:
@@ -145,8 +184,9 @@ class Obs:
     ink: np.ndarray
     ink_score: float
     sharp: float
-    full: np.ndarray  # full-res ROI (BGR)
+    full: np.ndarray  # full-res ROI (BGR); a mosaic in composite mode, never saved then
     ssim_img: np.ndarray = field(default=None)
+    real: bool = True  # full is one real camera frame
 
     def __post_init__(self):
         if self.ssim_img is None:
@@ -176,12 +216,19 @@ class Catcher:
         self.caps_f = open(self.out / "logs/captures.csv", "w", newline="")
         self.caps_w = csv.writer(self.caps_f)
         self.caps_w.writerow(["time", "frame", "file", "reason", "ink", "sharpness", "ssim_prev",
-                              "saved", "src_t"])
+                              "saved", "src_t", "coverage"])
         self.prev_blur = None
         self.last_dirty_t = -1e9
         self.boxes: list = []
         self.cand: Obs | None = None
         self.static: np.ndarray | None = None  # background "ink" present since the start
+        self.dark: bool | None = None if self.p.board == "auto" else self.p.board == "dark"
+        self.buffer: deque = deque()  # recent real frames: dict(t, idx, full, ink, occ, sharp)
+        self.keeper: dict | None = None  # best real frame for the current candidate
+        self.last_buf_t = -1e9
+        self.last_commit_t = -1e9
+        self.now = 0.0
+        self.saved_clean: list[str] = []
         self.last_saved: Obs | None = None
         self.n_saved = 0
         self.saved_files: list[str] = []
@@ -217,12 +264,17 @@ class Catcher:
         small = cv2.resize(frame, self.small_size, interpolation=cv2.INTER_AREA)
         rx, ry, rw, rh = self.roi_s
         gray = cv2.cvtColor(small[ry:ry + rh, rx:rx + rw], cv2.COLOR_BGR2GRAY)
+        self.now = t
+        if self.dark is None:
+            self.dark = is_dark_board(gray)
+            print("board:", "dark (chalk)" if self.dark else "light (marker)")
 
         # 1. person detector (on the whole frame: people often stand partly outside the ROI)
         det_ms = None
         if idx % p.det_every == 0:
             td = time.perf_counter()
-            self.boxes = self.det(small)
+            # seated students: boxes starting in the lowest seated_frac of the ROI are ignored
+            self.boxes = [b for b in self.det(small) if b[1] - ry < (1 - p.seated_frac) * rh]
             det_ms = (time.perf_counter() - td) * 1000
             self.det_ms.append(det_ms)
         occ = np.zeros((rh, rw), np.uint8)
@@ -238,11 +290,11 @@ class Catcher:
             motion = (cv2.absdiff(blur, self.prev_blur) > p.motion_diff).astype(np.uint8) * 255
         self.prev_blur = blur
         motion_frac = float((motion > 0).mean())
-        dark = solid_dark(gray)
+        dark = np.zeros_like(gray) if self.dark else solid_dark(gray)  # bodies on a light board
         dark_frac = float((dark > 0).mean())
 
         bright = float(gray.mean())
-        raw_ink = ink_map(gray)
+        raw_ink = ink_map(gray, self.dark)
         sharp = sharpness(gray, raw_ink)
         if self.static is None and p.baseline:
             self.static = cv2.dilate(raw_ink, np.ones((5, 5), np.uint8))
@@ -253,7 +305,8 @@ class Catcher:
         if occluded or motion_frac > p.motion_frac:
             self.last_dirty_t = t
         stable = (t - self.last_dirty_t) >= p.stable_s
-        if bright < p.dark_min:
+        too_dark = bright < (15 if self.dark else p.dark_min)
+        if too_dark:
             state = "DARK"
         elif occluded:
             state = "OCCLUDED"
@@ -265,15 +318,18 @@ class Catcher:
             state = "CLEAN"
         self.state = state
 
+        mask_occ = cv2.dilate(cv2.bitwise_or(cv2.bitwise_or(occ, motion), dark),
+                              np.ones((25, 25), np.uint8))
+        if t - self.last_buf_t >= 1.0 / p.buffer_hz and not too_dark:
+            self._buffer_frame(dict(t=t, idx=idx, full=self._full_roi(frame), ink=raw_ink,
+                                    occ=mask_occ, sharp=sharp))
         action = ""
         if p.mode == "frame":
             if state == "CLEAN":
                 full = self._full_roi(frame)
                 action = self._observe(Obs(t, idx, gray, raw_ink, 0.0, sharp, full))
         else:
-            mask_occ = cv2.dilate(cv2.bitwise_or(cv2.bitwise_or(occ, motion), dark),
-                                  np.ones((25, 25), np.uint8))
-            action = self._composite(frame, gray, mask_occ, t, idx, bright)
+            action = self._composite(frame, gray, mask_occ, t, idx, too_dark)
 
         proc_ms = (time.perf_counter() - t0) * 1000
         self.proc_s += proc_ms / 1000
@@ -288,7 +344,39 @@ class Catcher:
         x, y, w, h = self.roi_full
         return frame[y:y + h, x:x + w].copy()
 
-    def _composite(self, frame, gray, mask_occ, t, idx, bright) -> str:
+    # ------------------------------------------------------------------ best real frame
+    def _buffer_frame(self, e: dict) -> None:
+        self.last_buf_t = e["t"]
+        self.buffer.append(e)
+        while self.buffer and e["t"] - self.buffer[0]["t"] > self.p.buffer_s:
+            self.buffer.popleft()
+        if self.cand is not None:  # remember the best frame for this board even if it leaves the buffer
+            if self.keeper is None or self._score(e, self.cand)[0] >= self._score(self.keeper, self.cand)[0]:
+                self.keeper = e
+
+    def _score(self, e: dict, c: "Obs") -> tuple[float, float]:
+        """sharpness x fraction of the candidate's ink visible (present, not occluded) in frame e."""
+        n = int((c.ink > 0).sum())
+        if n == 0:
+            return 0.0, 0.0
+        vis = (c.ink > 0) & (cv2.dilate(e["ink"], np.ones((3, 3), np.uint8)) > 0) & (e["occ"] == 0)
+        cov = float(vis.sum()) / n
+        return cov * min(e["sharp"], 4 * self.p.sharp_min), cov
+
+    def _best_frame(self, c: "Obs") -> tuple[dict, float]:
+        pool = list(self.buffer) + ([self.keeper] if self.keeper is not None else [])
+        if c.real:
+            pool.append(dict(t=c.t, idx=c.frame_idx, full=c.full, ink=c.ink,
+                             occ=np.zeros_like(c.ink), sharp=c.sharp))
+        best, best_key, best_cov = None, None, 0.0
+        for e in pool:
+            sc, cov = self._score(e, c)
+            key = (round(sc, 1), -float((e["occ"] > 0).mean()))  # tie-break: least occluded frame
+            if best_key is None or key > best_key:
+                best, best_key, best_cov = e, key, cov
+        return best, best_cov
+
+    def _composite(self, frame, gray, mask_occ, t, idx, too_dark) -> str:
         """Per-tile background model: copy tiles that have been unoccluded for stable_s."""
         p = self.p
         rh, rw = gray.shape
@@ -296,7 +384,7 @@ class Catcher:
         pad = np.zeros((gh * p.cell, gw * p.cell), np.uint8)
         pad[:rh, :rw] = mask_occ
         dirty = pad.reshape(gh, p.cell, gw, p.cell).max(axis=(1, 3)) > 0
-        if bright < p.dark_min:
+        if too_dark:
             dirty[:] = True
         self.cell_dirty_t[dirty] = t
         upd = (t - self.cell_dirty_t) >= p.stable_s
@@ -318,8 +406,9 @@ class Catcher:
         if not self.cell_seen.all():
             return ""
         g = self.comp_small.copy()
-        raw = ink_map(g)
-        return self._observe(Obs(t, idx, g, raw, 0.0, sharpness(g, raw), self.comp_full.copy()))
+        raw = ink_map(g, self.dark)
+        return self._observe(Obs(t, idx, g, raw, 0.0, sharpness(g, raw), self.comp_full.copy(),
+                                 real=False))
 
     def _content(self, raw_ink: np.ndarray) -> np.ndarray:
         """Ink minus the static background (board frame, posters, room edges)."""
@@ -357,39 +446,52 @@ class Catcher:
         return "candidate"
 
     def commit(self, reason: str) -> str:
-        """Save the candidate unless it is empty or already saved."""
+        """Save the best real frame for the candidate unless empty, duplicate or too soon."""
         c = self.cand
         if c is None:
             return ""
-        ssim_prev = preserved(c, self.last_saved) if self.last_saved is not None else float("nan")
-        saved, fname = 0, ""
+        last = self.last_saved
+        ssim_prev = mask_ssim(c.ink, last.ink) if last is not None else float("nan")
+        subset = preserved(c, last) if last is not None else 0.0  # e.g. a half-erased copy
+        saved, fname, src_t, cov = 0, "", c.t, 0.0
         if c.ink_score <= self.p.ink_empty:
             reason += "|skip:empty"
-        elif ssim_prev == ssim_prev and ssim_prev > self.p.ssim_dup:
+        elif last is not None and (ssim_prev > self.p.ssim_dup_mask or subset > self.p.ssim_dup):
             reason += "|skip:duplicate"
+        elif reason not in ("quit", "manual") and self.now - self.last_commit_t < self.p.debounce_s:
+            reason += "|skip:debounce"
         else:
-            self.n_saved += 1
-            fname = f"captures/version_{self.n_saved}.png"
-            cv2.imwrite(str(self.out / fname), c.full)
-            self.saved_files.append(fname)
-            self.last_saved = c
-            saved = 1
-            if self.notes:
-                if self._q is not None:
-                    self._q.put((fname, c.t))
-                else:
-                    self._transcribe(fname, c.t)
+            best, cov = self._best_frame(c)
+            if best is None:
+                reason += "|skip:no-frame"
+            else:
+                self.n_saved += 1
+                fname = f"captures/version_{self.n_saved}.png"
+                clean = f"captures/version_{self.n_saved}_clean.png"
+                cv2.imwrite(str(self.out / fname), best["full"])
+                cv2.imwrite(str(self.out / clean), clean_image(best["full"], bool(self.dark)))
+                self.saved_files.append(fname)
+                self.saved_clean.append(clean)
+                self.last_saved = c
+                self.last_commit_t = self.now
+                self.keeper = None
+                saved, src_t = 1, best["t"]
+                if self.notes:
+                    if self._q is not None:
+                        self._q.put((fname, clean, src_t))
+                    else:
+                        self._transcribe(fname, clean, src_t)
         self.caps_w.writerow([f"{time.time():.2f}", c.frame_idx, fname, reason, f"{c.ink_score:.4f}",
-                              f"{c.sharp:.0f}", f"{ssim_prev:.3f}", saved, f"{c.t:.2f}"])
+                              f"{c.sharp:.0f}", f"{ssim_prev:.3f}", saved, f"{src_t:.2f}", f"{cov:.2f}"])
         self.caps_f.flush()
         self.cand = None if saved else self.cand
         return ("COMMIT " if saved else "") + reason
 
     # ------------------------------------------------------------------ VLM notes
-    def _transcribe(self, fname: str, src_t: float) -> None:
+    def _transcribe(self, fname: str, clean: str, src_t: float) -> None:
         from vlm import transcribe
 
-        text, secs = transcribe((self.out / fname).read_bytes(), self.vlm_model)
+        text, secs = transcribe((self.out / clean).read_bytes(), self.vlm_model)
         self.vlm_calls += 1
         self.vlm_s += secs
         self.transcripts[fname] = text
@@ -434,7 +536,7 @@ def draw_overlay(c: Catcher, m: dict) -> np.ndarray:
     for x1, y1, x2, y2 in c.boxes:
         cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 255), 1)
     med = np.median(c.det_ms) if c.det_ms else 0
-    lines = [f"{m['state']}  [{c.p.mode}]",
+    lines = [f"{m['state']}  [{c.p.mode}, {'dark' if c.dark else 'light'} board]",
              f"ink {m['ink'] * 100:.2f}%  sharp {m['sharp']:.0f}",
              f"captures saved: {c.n_saved}   cand: {'yes' if c.cand is not None else '-'}",
              f"detector {c.det.backend}: {med:.0f} ms/frame",
@@ -468,6 +570,8 @@ def main():
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--sharp-min", type=float, default=Params.sharp_min, help="blur threshold")
     ap.add_argument("--imgsz", type=int, default=416, help="YOLO input size")
+    ap.add_argument("--board", choices=["auto", "dark", "light"], default="auto",
+                    help="dark = chalk on blackboard, light = marker on whiteboard")
     a = ap.parse_args()
 
     cap = cv2.VideoCapture(a.video if a.video else a.cam)
@@ -494,7 +598,7 @@ def main():
     if a.notes:
         from vlm import warm
         warm(a.model)
-    c = Catcher(roi, frame.shape, Path(a.out), Params(mode=a.mode, sharp_min=a.sharp_min),
+    c = Catcher(roi, frame.shape, Path(a.out), Params(mode=a.mode, sharp_min=a.sharp_min, board=a.board),
                 PersonDetector(a.detector, a.imgsz),
                 notes=a.notes, vlm_model=a.model)
     idx, t0 = 0, time.monotonic()

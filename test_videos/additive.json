@@ -1,0 +1,11 @@
+{
+  "video": "additive.mp4",
+  "scenario": "real blackboard, additive: line 1 present at start, 2 lines added, no erasing; a person stands in front of the left part throughout",
+  "fps": 28,
+  "roi": [0, 330, 1830, 580],
+  "num_versions": 1,
+  "expected_captures": 1,
+  "versions": [
+    {"index": 1, "text": "(a^2+b^2)=(a+b)^2-2ab\n(a-b)^2=a^2-2ab+b^2\na^2-b^2=(a-b)(a+b)"}
+  ]
+}

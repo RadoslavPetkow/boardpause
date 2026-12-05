@@ -29,7 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from catcher import Catcher, Params, PersonDetector, ink_map, sharpness, solid_dark, PROC_W
+from catcher import Catcher, Params, PersonDetector, ink_map, is_dark_board, sharpness, solid_dark, PROC_W
 
 READABLE = 0.80  # difflib ratio at which a capture counts as a readable copy of a version
 ALL_CONFIGS = ["INTERVAL", "INTERVAL+VLM", "OURS", "OURS-COMPOSITE"]
@@ -89,11 +89,12 @@ class Judge:
         occ = np.zeros(g.shape, np.uint8)
         for x1, y1, x2, y2 in self.det(small):
             cv2.rectangle(occ, (x1, y1), (x2, y2), 255, -1)
-        dark = solid_dark(g)
+        dark_board = is_dark_board(g)
+        dark = np.zeros_like(g) if dark_board else solid_dark(g)
         if self.ref is not None and self.ref.shape == dark.shape:
             dark = cv2.bitwise_and(dark, cv2.bitwise_not(self.ref))
         occluded = (occ > 0).mean() > 0.05 or (dark > 0).mean() > 0.02
-        ink = ink_map(g)
+        ink = ink_map(g, dark_board)
         blurry = (ink > 0).mean() > Params.ink_empty and sharpness(g, ink) < self.sharp_min
         return bool(occluded), bool(blurry)
 
@@ -117,7 +118,7 @@ def run_interval(video: Path, roi, out: Path, every_s: float = 10.0):
             files.append(f)
             compute += time.perf_counter() - t0
         idx += 1
-    return files, compute, []
+    return files, compute, [], files
 
 
 def run_ours(video: Path, roi, out: Path, mode: str, det: PersonDetector, sharp_min: float):
@@ -131,7 +132,7 @@ def run_ours(video: Path, roi, out: Path, mode: str, det: PersonDetector, sharp_
         ok, frame = cap.read()
         idx += 1
     c.close()
-    return [out / f for f in c.saved_files], c.proc_s, c.det_ms
+    return [out / f for f in c.saved_files], c.proc_s, c.det_ms, [out / f for f in c.saved_clean]
 
 
 # ----------------------------------------------------------------------------- main
@@ -173,18 +174,19 @@ def main():
                     src = interval_cache[0][0].parent if interval_cache[0] else None
                     if src:
                         shutil.copytree(src, out / "captures", dirs_exist_ok=True)
-                files, compute, det_ms = interval_cache
+                files, compute, det_ms, _ = interval_cache
                 files = [out / "captures" / f.name for f in files]
+                vlm_files = files
             else:
                 mode = "composite" if cfg == "OURS-COMPOSITE" else "frame"
-                files, compute, det_ms = run_ours(video, roi, out, mode, det, a.sharp_min)
+                files, compute, det_ms, vlm_files = run_ours(video, roi, out, mode, det, a.sharp_min)
 
             counts_vlm = cfg != "INTERVAL"
             vlm_calls, vlm_s = 0, 0.0
             best = [0.0] * len(gt_texts)
             n_occ = n_blur = 0
-            for f in files:
-                png = f.read_bytes()
+            for f, vf in zip(files, vlm_files):  # OURS transcribes the _clean image, like --notes
+                png = vf.read_bytes()
                 text, secs = vlm.get(png)
                 if counts_vlm:
                     vlm_calls += 1
