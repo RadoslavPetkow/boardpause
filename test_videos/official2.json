@@ -1,0 +1,33 @@
+{
+  "video": "official2.mp4",
+  "scenario": "official test: real blackboard (chalk), phone video (portrait), 3 versions each written then erased",
+  "gt_source": "provided by the team (real official test)",
+  "fps": 30,
+  "roi": [
+    40,
+    480,
+    1040,
+    1050
+  ],
+  "num_versions": 3,
+  "versions": [
+    {
+      "index": 1,
+      "text": "a+b=c",
+      "clean_t": 9.0,
+      "erase_t": 10.5
+    },
+    {
+      "index": 2,
+      "text": "E=mc^2",
+      "clean_t": 19.5,
+      "erase_t": 21.0
+    },
+    {
+      "index": 3,
+      "text": "HELLO",
+      "clean_t": 28.5,
+      "erase_t": 30.0
+    }
+  ]
+}

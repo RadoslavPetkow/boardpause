@@ -17,7 +17,7 @@ The first run downloads `yolov8n.pt` (6 MB). After that nothing needs the networ
 ## Run on the webcam
 
 ```bash
-python catcher.py --mode composite --notes
+python catcher.py --board dark --notes      # blackboard demo (frame mode = default)
 ```
 
 1. A window shows the first frame. Drag a box around the board and press ENTER (ENTER with no box = full frame).
@@ -28,7 +28,7 @@ python catcher.py --mode composite --notes
 Output: `captures/version_N.png` (always one real camera frame), `captures/version_N_clean.png`
 (binarized: black strokes on white), `notes/lesson.md` (with `--notes`), `logs/frames.csv`, `logs/captures.csv`.
 
-Options: `--board auto|dark|light` (auto: median board brightness < 110 = blackboard with chalk), `--mode frame` (the spec: a whole frame must be clean) vs `--mode composite` (see below),
+Options: `--board auto|dark|light` (auto: median board brightness < 110 = blackboard with chalk; chalk must be 30 levels brighter than its surroundings after a top-hat, so eraser smudge is ignored), `--mode frame` (the spec: a whole frame must be clean) vs `--mode composite` (see below),
 `--detector yolo|focoos|none`, `--sharp-min 80` (blur threshold; the overlay shows the live `sharp` value),
 `--imgsz 416` (YOLO input size), `--model qwen3-vl:2b`, `--cam 1`, `--out DIR`, `--roi x,y,w,h`.
 
@@ -74,6 +74,8 @@ Every frame is downscaled to 640 px wide. Captures are saved from the full-resol
 - **`--mode composite`** builds the board from 32 px tiles. A tile is updated only after it has been free of
   people and motion for 0.7 s, so a clean board image exists even when the teacher never leaves the frame.
   The composite only decides *when* to commit; it is never saved.
+  On the real blackboard test (official2) composite mode is not reliable yet (eraser smudge and short
+  step-aside windows); frame mode gets 3/3 there, so it is the default.
 - **Saved image** = the best *real* frame from a 10 s rolling buffer (4 frames/s) plus the best frame kept for
   the current board: score = sharpness × fraction of the board's ink that is visible (present and not covered
   by a person box or motion). Ties go to the least occluded frame.

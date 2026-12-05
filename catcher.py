@@ -49,6 +49,8 @@ class Params:
     ssim_dup_mask: float = 0.85  # skip commit: SSIM of ink masks vs last saved capture
     buffer_s: float = 10.0  # rolling buffer of real frames to pick the saved image from
     buffer_hz: float = 4.0
+    chalk_c: int = -30  # dark boards: top-hat must exceed local mean by 30 to count as chalk
+    ink_empty_dark: float = 0.002  # chalk is thin: "empty" threshold on dark boards
 
 
 # ----------------------------------------------------------------------------- vision helpers
@@ -58,11 +60,12 @@ def is_dark_board(gray: np.ndarray) -> bool:
     return float(np.median(gray)) < 110
 
 
-def ink_map(gray: np.ndarray, dark: bool = False) -> np.ndarray:
+def ink_map(gray: np.ndarray, dark: bool = False, chalk_c: int = -30) -> np.ndarray:
     """Binary map of strokes: dark marker on a light board, or bright chalk on a dark board."""
     if dark:  # top-hat keeps thin bright strokes and drops smooth board / smudge gradients
         th = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-        return cv2.adaptiveThreshold(th, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 25, -10)
+        # chalk must be clearly brighter than its surroundings: eraser smudge streaks are not
+        return cv2.adaptiveThreshold(th, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 25, chalk_c)
     return cv2.adaptiveThreshold(
         gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 15
     )
@@ -257,6 +260,10 @@ class Catcher:
             self._worker = threading.Thread(target=self._vlm_loop, daemon=True)
             self._worker.start()
 
+    @property
+    def _empty(self) -> float:
+        return self.p.ink_empty_dark if self.dark else self.p.ink_empty
+
     # ------------------------------------------------------------------ per frame
     def process(self, frame: np.ndarray, t: float, idx: int) -> dict:
         t0 = time.perf_counter()
@@ -294,7 +301,7 @@ class Catcher:
         dark_frac = float((dark > 0).mean())
 
         bright = float(gray.mean())
-        raw_ink = ink_map(gray, self.dark)
+        raw_ink = ink_map(gray, self.dark, p.chalk_c)
         sharp = sharpness(gray, raw_ink)
         if self.static is None and p.baseline:
             self.static = cv2.dilate(raw_ink, np.ones((5, 5), np.uint8))
@@ -312,7 +319,7 @@ class Catcher:
             state = "OCCLUDED"
         elif not stable:
             state = "MOVING"
-        elif ink_score > p.ink_empty and sharp < p.sharp_min:
+        elif ink_score > self._empty and sharp < p.sharp_min:
             state = "BLURRY"
         else:
             state = "CLEAN"
@@ -406,7 +413,7 @@ class Catcher:
         if not self.cell_seen.all():
             return ""
         g = self.comp_small.copy()
-        raw = ink_map(g, self.dark)
+        raw = ink_map(g, self.dark, p.chalk_c)
         return self._observe(Obs(t, idx, g, raw, 0.0, sharpness(g, raw), self.comp_full.copy(),
                                  real=False))
 
@@ -425,15 +432,15 @@ class Catcher:
         new.ink = self._content(new.ink)
         new.ink_score = float((new.ink > 0).mean())
         c = self.cand
-        if c is None or c.ink_score <= p.ink_empty:
-            if new.ink_score > p.ink_empty:
+        if c is None or c.ink_score <= self._empty:
+            if new.ink_score > self._empty:
                 self.cand = new
                 return "candidate"
             return ""
         drop = (c.ink_score - new.ink_score) / max(c.ink_score, 1e-9)
         if drop > p.ink_drop:
             r = self.commit("erase")
-            self.cand = new if new.ink_score > p.ink_empty else None
+            self.cand = new if new.ink_score > self._empty else None
             return r
         s = preserved(c, new)
         if s < p.ssim_replace:
@@ -454,7 +461,7 @@ class Catcher:
         ssim_prev = mask_ssim(c.ink, last.ink) if last is not None else float("nan")
         subset = preserved(c, last) if last is not None else 0.0  # e.g. a half-erased copy
         saved, fname, src_t, cov = 0, "", c.t, 0.0
-        if c.ink_score <= self.p.ink_empty:
+        if c.ink_score <= self._empty:
             reason += "|skip:empty"
         elif last is not None and (ssim_prev > self.p.ssim_dup_mask or subset > self.p.ssim_dup):
             reason += "|skip:duplicate"

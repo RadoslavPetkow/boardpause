@@ -56,9 +56,11 @@ class VLMCache:
 
 def norm(s: str) -> str:
     s = s.lower().replace("```", "").replace("$", "")
+    s = re.sub(r"</?sup>", "", s).replace("^", "")  # E=mc^2, E=mc<sup>2</sup>, E=mc²  ->  e=mc2
+    s = s.translate(str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789"))
     s = re.sub(r"^\s*(#+|[-*]\s)\s*", "", s, flags=re.M)  # markdown headings / bullets
     s = s.replace("**", "").replace("\\", "").replace("{", "").replace("}", "")  # LaTeX braces
-    return re.sub(r"\s+", " ", s).strip()
+    return re.sub(r"\s+", "", s)  # spacing is not content: "E = mc2" == "E=mc2"
 
 
 def sim(a: str, b: str) -> float:
