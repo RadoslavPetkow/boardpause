@@ -25,9 +25,10 @@ python catcher.py --mode composite --notes
    the ink score, the number of captures saved, and the detector's ms per frame. The last capture appears as a thumbnail.
 3. Keys: `s` saves the current candidate now, `q`/ESC quits (and saves the last board if it is new).
 
-Output: `captures/version_N.png`, `notes/lesson.md` (with `--notes`), `logs/frames.csv`, `logs/captures.csv`.
+Output: `captures/version_N.png` (always one real camera frame), `captures/version_N_clean.png`
+(binarized: black strokes on white), `notes/lesson.md` (with `--notes`), `logs/frames.csv`, `logs/captures.csv`.
 
-Options: `--mode frame` (the spec: a whole frame must be clean) vs `--mode composite` (see below),
+Options: `--board auto|dark|light` (auto: median board brightness < 110 = blackboard with chalk), `--mode frame` (the spec: a whole frame must be clean) vs `--mode composite` (see below),
 `--detector yolo|focoos|none`, `--sharp-min 80` (blur threshold; the overlay shows the live `sharp` value),
 `--imgsz 416` (YOLO input size), `--model qwen3-vl:2b`, `--cam 1`, `--out DIR`, `--roi x,y,w,h`.
 
@@ -55,21 +56,28 @@ python bench.py --videos test_videos/board1.mp4 --configs OURS OURS-COMPOSITE
 Every frame is downscaled to 640 px wide. Captures are saved from the full-resolution board region.
 
 - **Occlusion**: yolov8n person boxes (every 2nd frame) covering more than 5% of the board, plus a
-  frame-difference **motion mask** for hands and arms, plus large solid dark regions (sleeves, bodies).
+  frame-difference **motion mask** for hands and arms, plus large solid dark regions (light boards only).
+  Boxes whose top edge is in the lowest 15% of the board region (seated students' heads) are ignored.
 - **Clean** = not occluded, no motion for 0.7 s, sharp (Laplacian variance around the strokes ≥ 80), not dark.
-- **Ink score** = fraction of marker pixels after an adaptive threshold.
+- **Ink score** = fraction of stroke pixels after an adaptive threshold: dark marker on a light board, or
+  bright chalk on a dark board (top-hat first). Ink present since the start and never gone (board frame,
+  clutter) is ignored.
 - **Candidate** = the most recent clean view of the board. It is committed to `captures/version_N.png` when
   (a) a new clean view has more than 30% less ink (erasing started), (b) SSIM(candidate, new) < 0.6 (content
-  replaced), or (c) on quit. A commit is skipped if the board is near empty or if SSIM with the last saved
-  capture is above 0.9 (duplicate, or a half-erased copy of it).
+  replaced), or (c) on quit. A commit is skipped if the board is near empty, if it is under 8 s after the
+  last saved capture, or if it duplicates the last capture: SSIM of the ink masks > 0.85, or the candidate's
+  writing is > 0.9 contained in it (a half-erased copy).
   - SSIM is computed only over the candidate's ink pixels: "is the candidate's writing still there?".
     Plain SSIM is dominated by the empty white board.
   - A clean view with 5–30% less ink does not replace the candidate, so a partial erase never overwrites
     the full version.
 - **`--mode composite`** builds the board from 32 px tiles. A tile is updated only after it has been free of
   people and motion for 0.7 s, so a clean board image exists even when the teacher never leaves the frame.
-  The same commit logic then runs on this composite.
-- **Notes**: exactly one VLM call per saved capture, run in a background thread. The VLM never sees other frames.
+  The composite only decides *when* to commit; it is never saved.
+- **Saved image** = the best *real* frame from a 10 s rolling buffer (4 frames/s) plus the best frame kept for
+  the current board: score = sharpness × fraction of the board's ink that is visible (present and not covered
+  by a person box or motion). Ties go to the least occluded frame.
+- **Notes**: exactly one VLM call per saved capture (on the `_clean` image), run in a background thread. The VLM never sees other frames.
 
 ## Detector: Focoos vs yolov8n
 

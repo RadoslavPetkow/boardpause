@@ -57,7 +57,7 @@ class VLMCache:
 def norm(s: str) -> str:
     s = s.lower().replace("```", "").replace("$", "")
     s = re.sub(r"^\s*(#+|[-*]\s)\s*", "", s, flags=re.M)  # markdown headings / bullets
-    s = s.replace("**", "").replace("\\", "")
+    s = s.replace("**", "").replace("\\", "").replace("{", "").replace("}", "")  # LaTeX braces
     return re.sub(r"\s+", " ", s).strip()
 
 
