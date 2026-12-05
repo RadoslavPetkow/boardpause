@@ -6,8 +6,8 @@ official2.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/official2/captures/frame_010.0s.png
 official2.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/official2/captures/frame_020.0s.png,0,0,2,1.0,E = m c²
 official2.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/official2/captures/frame_030.0s.png,0,0,3,1.0,HELLO
 official2.mp4,OURS,runs/OURS/official2/captures/version_1.png,0,0,1,1.0,$$ / a + b = c / $$
-official2.mp4,OURS,runs/OURS/official2/captures/version_2.png,0,0,2,0.909,E = mc² =
+official2.mp4,OURS,runs/OURS/official2/captures/version_2.png,0,0,2,1.0,E = mc²
 official2.mp4,OURS,runs/OURS/official2/captures/version_3.png,0,0,3,1.0,HELLO
-official2.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/official2/captures/version_1.png,0,0,1,1.0,a + b = c
+official2.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/official2/captures/version_1.png,0,0,1,1.0,$$ / a + b = c / $$
 official2.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/official2/captures/version_2.png,0,0,3,1.0,HELLO
 official2.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/official2/captures/version_3.png,1,0,3,1.0,HELLO

@@ -79,7 +79,7 @@ Every frame is downscaled to 640 px wide. Captures are saved from the full-resol
 - **Saved image** = the best *real* frame from a 10 s rolling buffer (4 frames/s) plus the best frame kept for
   the current board: score = sharpness × fraction of the board's ink that is visible (present and not covered
   by a person box or motion). Ties go to the least occluded frame.
-- **Notes**: exactly one VLM call per saved capture (on the `_clean` image), run in a background thread. The VLM never sees other frames.
+- **Notes**: exactly one VLM call per saved capture (on the raw frame; `_clean.png` is for display), run in a background thread. The VLM never sees other frames.
 
 ## Detector: Focoos vs yolov8n
 

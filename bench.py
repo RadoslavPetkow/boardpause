@@ -134,7 +134,8 @@ def run_ours(video: Path, roi, out: Path, mode: str, det: PersonDetector, sharp_
         ok, frame = cap.read()
         idx += 1
     c.close()
-    return [out / f for f in c.saved_files], c.proc_s, c.det_ms, [out / f for f in c.saved_clean]
+    files = [out / f for f in c.saved_files]
+    return files, c.proc_s, c.det_ms, files  # the VLM gets the raw frame, like --notes
 
 
 # ----------------------------------------------------------------------------- main
@@ -187,7 +188,7 @@ def main():
             vlm_calls, vlm_s = 0, 0.0
             best = [0.0] * len(gt_texts)
             n_occ = n_blur = 0
-            for f, vf in zip(files, vlm_files):  # OURS transcribes the _clean image, like --notes
+            for f, vf in zip(files, vlm_files):  # every config transcribes the raw saved frame
                 png = vf.read_bytes()
                 text, secs = vlm.get(png)
                 if counts_vlm:

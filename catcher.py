@@ -498,7 +498,9 @@ class Catcher:
     def _transcribe(self, fname: str, clean: str, src_t: float) -> None:
         from vlm import transcribe
 
-        text, secs = transcribe((self.out / clean).read_bytes(), self.vlm_model)
+        # The raw frame transcribes better than _clean (eraser smudge becomes noise when binarized);
+        # _clean.png is kept for display only.
+        text, secs = transcribe((self.out / fname).read_bytes(), self.vlm_model)
         self.vlm_calls += 1
         self.vlm_s += secs
         self.transcripts[fname] = text
