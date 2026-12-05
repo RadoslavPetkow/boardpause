@@ -16,7 +16,25 @@ synthetic_easy.mp4,OURS,runs/OURS/synthetic_easy/captures/version_2.png,0,0,2,1.
 synthetic_easy.mp4,OURS,runs/OURS/synthetic_easy/captures/version_3.png,0,0,3,1.0,"TODO for Friday /  / 1. read chapter 4 /  / 2. solve problems 3, 5, 7 /  / 3. hand in lab report"
 synthetic_easy.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_easy/captures/version_1.png,0,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
 synthetic_easy.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_easy/captures/version_2.png,0,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
-synthetic_easy.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_easy/captures/version_3.png,0,0,3,0.988,"DO for Friday / 1. read chapter 4 / 2. solve problems 3, 5, 7 / 3. hand in lab report"
+synthetic_easy.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_easy/captures/version_3.png,0,0,3,1.0,"TODO for Friday /  / 1. read chapter 4 /  / 2. solve problems 3, 5, 7 /  / 3. hand in lab report"
+synthetic_easy_room.mp4,INTERVAL,runs/INTERVAL/synthetic_easy_room/captures/frame_010.0s.png,0,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
+synthetic_easy_room.mp4,INTERVAL,runs/INTERVAL/synthetic_easy_room/captures/frame_020.0s.png,0,0,1,0.974,Derivatives / f(x) = x² / f'(x) = 2x / slope of the tangent line
+synthetic_easy_room.mp4,INTERVAL,runs/INTERVAL/synthetic_easy_room/captures/frame_030.0s.png,0,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
+synthetic_easy_room.mp4,INTERVAL,runs/INTERVAL/synthetic_easy_room/captures/frame_040.0s.png,1,0,2,0.97,Newton's second law / F = m * a / units: N = kg m / s²
+synthetic_easy_room.mp4,INTERVAL,runs/INTERVAL/synthetic_easy_room/captures/frame_050.0s.png,1,0,3,0.734,TODO for Friday / 1. read chapter 4 / 2. solve prob
+synthetic_easy_room.mp4,INTERVAL,runs/INTERVAL/synthetic_easy_room/captures/frame_060.0s.png,1,0,3,1.0,"TODO for Friday / 1. read chapter 4 / 2. solve problems 3, 5, 7 / 3. hand in lab report"
+synthetic_easy_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_easy_room/captures/frame_010.0s.png,0,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
+synthetic_easy_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_easy_room/captures/frame_020.0s.png,0,0,1,0.974,Derivatives / f(x) = x² / f'(x) = 2x / slope of the tangent line
+synthetic_easy_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_easy_room/captures/frame_030.0s.png,0,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
+synthetic_easy_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_easy_room/captures/frame_040.0s.png,1,0,2,0.97,Newton's second law / F = m * a / units: N = kg m / s²
+synthetic_easy_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_easy_room/captures/frame_050.0s.png,1,0,3,0.734,TODO for Friday / 1. read chapter 4 / 2. solve prob
+synthetic_easy_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_easy_room/captures/frame_060.0s.png,1,0,3,1.0,"TODO for Friday / 1. read chapter 4 / 2. solve problems 3, 5, 7 / 3. hand in lab report"
+synthetic_easy_room.mp4,OURS,runs/OURS/synthetic_easy_room/captures/version_1.png,0,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
+synthetic_easy_room.mp4,OURS,runs/OURS/synthetic_easy_room/captures/version_2.png,0,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
+synthetic_easy_room.mp4,OURS,runs/OURS/synthetic_easy_room/captures/version_3.png,0,0,3,1.0,"TODO for Friday /  / 1. read chapter 4 /  / 2. solve problems 3, 5, 7 /  / 3. hand in lab report"
+synthetic_easy_room.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_easy_room/captures/version_1.png,0,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
+synthetic_easy_room.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_easy_room/captures/version_2.png,0,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
+synthetic_easy_room.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_easy_room/captures/version_3.png,0,0,3,1.0,"TODO for Friday /  / 1. read chapter 4 /  / 2. solve problems 3, 5, 7 /  / 3. hand in lab report"
 synthetic_hard.mp4,INTERVAL,runs/INTERVAL/synthetic_hard/captures/frame_010.0s.png,1,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
 synthetic_hard.mp4,INTERVAL,runs/INTERVAL/synthetic_hard/captures/frame_020.0s.png,1,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
 synthetic_hard.mp4,INTERVAL,runs/INTERVAL/synthetic_hard/captures/frame_030.0s.png,1,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
@@ -31,4 +49,19 @@ synthetic_hard.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_hard/captures/frame_
 synthetic_hard.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_hard/captures/frame_060.0s.png,1,0,3,1.0,"TODO for Friday / 1. read chapter 4 / 2. solve problems 3, 5, 7 / 3. hand in lab report"
 synthetic_hard.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_hard/captures/version_1.png,0,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
 synthetic_hard.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_hard/captures/version_2.png,0,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
-synthetic_hard.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_hard/captures/version_3.png,0,0,3,0.988,"DO for Friday / 1. read chapter 4 / 2. solve problems 3, 5, 7 / 3. hand in lab report"
+synthetic_hard.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_hard/captures/version_3.png,0,0,3,1.0,"TODO for Friday /  / 1. read chapter 4 /  / 2. solve problems 3, 5, 7 /  / 3. hand in lab report"
+synthetic_hard_room.mp4,INTERVAL,runs/INTERVAL/synthetic_hard_room/captures/frame_010.0s.png,1,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
+synthetic_hard_room.mp4,INTERVAL,runs/INTERVAL/synthetic_hard_room/captures/frame_020.0s.png,1,0,1,0.974,Derivatives / f(x) = x² / f'(x) = 2x / slope of the tangent line
+synthetic_hard_room.mp4,INTERVAL,runs/INTERVAL/synthetic_hard_room/captures/frame_030.0s.png,1,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
+synthetic_hard_room.mp4,INTERVAL,runs/INTERVAL/synthetic_hard_room/captures/frame_040.0s.png,1,0,2,0.97,Newton's second law / F = m * a / units: N = kg m / s²
+synthetic_hard_room.mp4,INTERVAL,runs/INTERVAL/synthetic_hard_room/captures/frame_050.0s.png,1,0,3,0.734,TODO for Friday / 1. read chapter 4 / 2. solve prob
+synthetic_hard_room.mp4,INTERVAL,runs/INTERVAL/synthetic_hard_room/captures/frame_060.0s.png,1,0,3,1.0,"TODO for Friday / 1. read chapter 4 / 2. solve problems 3, 5, 7 / 3. hand in lab report"
+synthetic_hard_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_hard_room/captures/frame_010.0s.png,1,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
+synthetic_hard_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_hard_room/captures/frame_020.0s.png,1,0,1,0.974,Derivatives / f(x) = x² / f'(x) = 2x / slope of the tangent line
+synthetic_hard_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_hard_room/captures/frame_030.0s.png,1,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
+synthetic_hard_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_hard_room/captures/frame_040.0s.png,1,0,2,0.97,Newton's second law / F = m * a / units: N = kg m / s²
+synthetic_hard_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_hard_room/captures/frame_050.0s.png,1,0,3,0.734,TODO for Friday / 1. read chapter 4 / 2. solve prob
+synthetic_hard_room.mp4,INTERVAL+VLM,runs/INTERVAL_VLM/synthetic_hard_room/captures/frame_060.0s.png,1,0,3,1.0,"TODO for Friday / 1. read chapter 4 / 2. solve problems 3, 5, 7 / 3. hand in lab report"
+synthetic_hard_room.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_hard_room/captures/version_1.png,0,0,1,1.0,Derivatives / f(x) = x^2 / f'(x) = 2x / slope of the tangent line
+synthetic_hard_room.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_hard_room/captures/version_2.png,0,0,2,1.0,Newton's second law / F = m * a / units: N = kg m / s^2
+synthetic_hard_room.mp4,OURS-COMPOSITE,runs/OURS-COMPOSITE/synthetic_hard_room/captures/version_3.png,0,0,3,1.0,"TODO for Friday /  / 1. read chapter 4 /  / 2. solve problems 3, 5, 7 /  / 3. hand in lab report"
