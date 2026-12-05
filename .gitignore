@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pt
+test_videos/*.mp4
+captures/
+logs/
+notes/
+runs/
+results/vlm_cache.json
+.DS_Store
