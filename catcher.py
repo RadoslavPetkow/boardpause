@@ -439,9 +439,12 @@ def draw_overlay(c: Catcher, m: dict) -> np.ndarray:
              f"captures saved: {c.n_saved}   cand: {'yes' if c.cand is not None else '-'}",
              f"detector {c.det.backend}: {med:.0f} ms/frame",
              f"VLM calls {c.vlm_calls}" if c.notes else ""]
-    cv2.rectangle(img, (0, 0), (330, 22 * len(lines) + 8), (0, 0, 0), -1)
+    lines = [s for s in lines if s]
+    y0 = img.shape[0] - 22 * len(lines) - 8  # bottom-left: boards are written from the top-left
+    panel = img[y0:, :330]
+    img[y0:, :330] = cv2.addWeighted(panel, 0.35, np.zeros_like(panel), 0.65, 0)
     for i, s in enumerate(lines):
-        cv2.putText(img, s, (8, 22 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+        cv2.putText(img, s, (8, y0 + 20 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                     col if i == 0 else (255, 255, 255), 1, cv2.LINE_AA)
     if c.last_saved is not None:  # thumbnail of the last capture
         th = cv2.resize(c.last_saved.full, (160, max(1, round(160 * c.last_saved.full.shape[0]
