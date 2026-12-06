@@ -1,4 +1,4 @@
-"""BoardCatcher: watch a whiteboard, save ONE clean image of each board version before it's erased.
+"""BoardPause: watch a whiteboard, save ONE clean image of each board version before it's erased.
 
   python catcher.py                      # webcam 0, select the board with the mouse (ENTER = full frame)
   python catcher.py --video test_videos/synthetic_easy.mp4
@@ -616,7 +616,7 @@ def main():
             t = idx / fps if a.video else time.monotonic() - t0
             m = c.process(frame, t, idx)
             if not a.headless:
-                cv2.imshow("BoardCatcher", draw_overlay(c, m))
+                cv2.imshow("BoardPause", draw_overlay(c, m))
                 k = cv2.waitKey(1) & 0xFF
                 if k in (ord("q"), 27):
                     break

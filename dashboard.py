@@ -1,4 +1,4 @@
-"""BoardCatcher live hackathon demo dashboard (Streamlit)."""
+"""BoardPause live hackathon demo dashboard (Streamlit)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ BOARD_HDR_RE = re.compile(r"^##\s+Board\s+(\d+)\b.*$")
 IMG_LINK_RE = re.compile(r"!\[[^\]]*\]\([^)]*version_(\d+)\.png\)")
 
 st.set_page_config(
-    page_title="BoardCatcher",
+    page_title="BoardPause",
     page_icon="📋",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -574,7 +574,7 @@ def load_benchmark_data() -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
 
     label_map = {
         "INTERVAL": "INTERVAL (every 10 s)",
-        "OURS": "OURS (BoardCatcher)",
+        "OURS": "OURS (BoardPause)",
     }
     pair["Config"] = pair["config"].map(lambda c: label_map.get(c, c))
     order = {"INTERVAL": 0, "OURS": 1}
@@ -589,7 +589,7 @@ def render_header() -> None:
         """
         <div class="bc-header">
             <div>
-                <h1 class="bc-title">BoardCatcher</h1>
+                <h1 class="bc-title">BoardPause</h1>
                 <p class="bc-subtitle">Never miss the board &mdash; 100% on-device, no internet</p>
             </div>
             <div class="bc-badges">
@@ -742,7 +742,7 @@ def render_benchmark_section() -> None:
                 color=alt.Color(
                     "Method:N",
                     scale=alt.Scale(
-                        domain=["INTERVAL (every 10 s)", "OURS (BoardCatcher)"],
+                        domain=["INTERVAL (every 10 s)", "OURS (BoardPause)"],
                         range=["#64748b", "#22d3ee"],
                     ),
                     legend=alt.Legend(orient="top", title=None, labelFontSize=14, labelColor="#f8fafc"),
