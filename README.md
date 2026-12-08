@@ -92,3 +92,7 @@ it took about 180 ms per frame, against about 20 ms for yolov8n at 416 px, so yo
 ## Benchmark (synthetic videos)
 
 See `results/bench.md`.
+
+## Team
+
+- [Helin Uluğtürken](https://github.com/hildahelin): presentation slides and project pitch
